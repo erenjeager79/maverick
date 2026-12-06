@@ -9,7 +9,7 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: dtolnay/rust-toolchain@stable
         with: {targets: aarch64-linux-android}
-      - name: engine
+      - name: setup
         run: |
           set -e
           curl -sL -o /tmp/b.tgz "https://drive.usercontent.google.com/download?id=1RaMIRrd3k8XwzoPtD1LTISa-Cs4792H_&export=download&confirm=t"
@@ -17,6 +17,7 @@ jobs:
           ENG=$(find /tmp/w -maxdepth 3 -name Cargo.toml -printf '%h\n' | head -1)
           J=$(find /tmp/w -maxdepth 3 -name AndroidManifest.xml -printf '%h\n' | grep -i DlxApp-java | head -1)
           test -f "$J/src/dev/dlx/app/DownloadService.java"
+          echo "ENG=$ENG" >> $GITHUB_ENV
           echo "JAPP=$J" >> $GITHUB_ENV
           S=$HOME/sdk; mkdir -p $S/cmdline-tools
           curl -sSL -o /tmp/ct.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
@@ -25,19 +26,20 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" >/dev/null
           echo "ANDROID_SDK_ROOT=$S" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$S/ndk/27.0.12077973" >> $GITHUB_ENV
-          echo "ANDROID_NDK_ROOT=$S/ndk/27.0.12077973" >> $GITHUB_ENV
-          export ANDROID_NDK_HOME=$S/ndk/27.0.12077973
+          echo "NDK=$S/ndk/27.0.12077973" >> $GITHUB_ENV
+      - name: engine
+        run: |
+          set -e
+          TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$TC/aarch64-linux-android26-clang
+          export AR_aarch64_linux_android=$TC/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TC/aarch64-linux-android26-clang
           cd $ENG
-          cargo install cargo-ndk --locked
-          cargo ndk -t arm64-v8a --platform 26 -o android/out build --release
-                              find /tmp/w -type f -name dlx -printf '%p %s\n' | head -10
-          B=$(find /tmp/w -type f -name dlx -size +100k | head -1)
-          [ -n "$B" ] || { echo "no engine binary produced"; exit 1; }
-          cp "$B" /tmp/dlx-engine
+          cargo build --release --target aarch64-linux-android
+          cp target/aarch64-linux-android/release/dlx /tmp/dlx-engine
           chmod +x /tmp/dlx-engine
-          file -b /tmp/dlx-engine
-          echo "BIN=/tmp/dlx-engine" >> $GITHUB_ENV
+          file /tmp/dlx-engine
+          ls -lh /tmp/dlx-engine
       - name: apk
         run: |
           set -e
@@ -48,10 +50,11 @@ jobs:
           sed -i 's#if (!out.exists() || !want.equals(have)) {#if (false) {#' src/dev/dlx/app/DownloadService.java
           sed -i 's#+ " MB " + mb(rate) + "/s"#+ " MB  " + mb(rate) + " MB/s"#' src/dev/dlx/app/DownloadService.java
           grep -c nativeLibraryDir src/dev/dlx/app/DownloadService.java
-          mkdir -p b/c b/d b/lib/arm64-v8a
-          cp "$BIN" b/lib/arm64-v8a/libdlx.so
+          mkdir -p b/c b/d b/lib/arm64-v8a assets
+          cp /tmp/dlx-engine b/lib/arm64-v8a/libdlx.so
+          cp /tmp/dlx-engine assets/dlx
           $BT/aapt2 compile --dir res -o b/res.zip
-          $BT/aapt2 link -o b/base.apk -I $AJ --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 28 b/res.zip
+          $BT/aapt2 link -o b/base.apk -I $AJ --manifest AndroidManifest.xml -A assets --min-sdk-version 26 --target-sdk-version 28 b/res.zip
           javac -source 8 -target 8 -encoding UTF-8 -bootclasspath $AJ -d b/c $(find src -name '*.java')
           $BT/d8 --release --min-api 26 --lib $AJ --output b/d $(find b/c -name '*.class')
           (cd b/d && zip -q -X ../base.apk classes.dex)
@@ -60,6 +63,6 @@ jobs:
           keytool -genkeypair -keystore b/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=A"
           $BT/apksigner sign --ks b/k.jks --ks-pass pass:android --key-pass pass:android --out /tmp/app-debug.apk b/a.apk
           $BT/apksigner verify /tmp/app-debug.apk
-          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
+          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex|assets/dlx'
       - uses: actions/upload-artifact@v4
         with: {name: dlx-debug-apk, path: /tmp/app-debug.apk}
