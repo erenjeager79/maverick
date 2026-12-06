@@ -67,6 +67,7 @@ jobs:
           keytool -genkeypair -keystore b/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=A"
           $BT/apksigner sign --ks b/k.jks --ks-pass pass:android --key-pass pass:android --out /tmp/app-debug.apk b/a.apk
           $BT/apksigner verify /tmp/app-debug.apk
-          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
+          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'.
+                    unzip -p /tmp/app-debug.apk classes.dex | grep -a -c "DOWNLOAD QUEUE" || true
       - uses: actions/upload-artifact@v4
         with: {name: dlx-debug-apk, path: /tmp/app-debug.apk}
