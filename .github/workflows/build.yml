@@ -83,7 +83,6 @@ jobs:
           file -b "$B" | grep -qi aarch64
           mkdir -p "$JAPP/assets"
           cp "$B" "$JAPP/assets/dlx"
-          chmod 755 "$JAPP/assets/dlx"
           ls -lh "$JAPP/assets/dlx"
 
       - name: Assemble and sign APK
@@ -92,16 +91,42 @@ jobs:
           BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
           AJ="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
           cd "$JAPP"
-          rm -rf /tmp/bld && mkdir -p /tmp/bld/classes /tmp/bld/dex
+          rm -rf /tmp/bld
+          mkdir -p /tmp/bld/classes /tmp/bld/dex /tmp/bld/lib/arm64-v8a
+
+          # Engine goes into lib/arm64-v8a: the only place Android always
+          # marks executable. Named .so so the installer extracts it.
+          cp assets/dlx /tmp/bld/lib/arm64-v8a/libdlx.so
+
+          # Run the engine straight from nativeLibraryDir. No copy to files/,
+          # no chmod, so nothing can fail with EACCES on Android 10+.
+          python3 - <<'PY'
+          p = "src/dev/dlx/app/DownloadService.java"
+          s = open(p, encoding="utf-8").read()
+          i = s.index("private String installEngine()")
+          j = s.index("private void broadcast(")
+          new = (
+              "private String installEngine() throws Exception {\n"
+              "        File f = new File(getApplicationInfo().nativeLibraryDir, \"libdlx.so\");\n"
+              "        if (!f.canExecute()) throw new Exception(\"engine missing from APK: \" + f);\n"
+              "        return f.getAbsolutePath();\n"
+              "    }\n\n    "
+          )
+          open(p, "w", encoding="utf-8").write(s[:i] + new + s[j:])
+          print("patched installEngine")
+          PY
+          grep -n "nativeLibraryDir" src/dev/dlx/app/DownloadService.java
+
           "$BT/aapt2" compile --dir res -o /tmp/bld/res.zip
           "$BT/aapt2" link -o /tmp/bld/base.apk -I "$AJ" \
-            --manifest AndroidManifest.xml -A assets \
+            --manifest AndroidManifest.xml \
             --min-sdk-version 26 --target-sdk-version 28 /tmp/bld/res.zip
           javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "$AJ" \
             -d /tmp/bld/classes $(find src -name '*.java')
           "$BT/d8" --release --min-api 26 --lib "$AJ" --output /tmp/bld/dex \
             $(find /tmp/bld/classes -name '*.class')
           ( cd /tmp/bld/dex && zip -q -X /tmp/bld/base.apk classes.dex )
+          ( cd /tmp/bld && zip -q -X -r base.apk lib )
           "$BT/zipalign" -f -p 4 /tmp/bld/base.apk /tmp/bld/aligned.apk
           keytool -genkeypair -keystore /tmp/bld/debug.jks -storepass android \
             -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
@@ -110,6 +135,7 @@ jobs:
             --key-pass pass:android --out /tmp/app-debug.apk /tmp/bld/aligned.apk
           "$BT/apksigner" verify --verbose /tmp/app-debug.apk
           "$BT/aapt2" dump badging /tmp/app-debug.apk | head -3
+          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
           echo "size=$(stat -c%s /tmp/app-debug.apk) bytes"
 
       - uses: actions/upload-artifact@v4
