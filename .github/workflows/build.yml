@@ -1,3 +1,18 @@
+Added to the list, and the UI now exposes the engine flags. One file, paste over `build.yml`.
+
+**New in the app**
+
+| Feature | Where |
+|---|---|
+| **Queue** — multiple URLs, one per line | URL box is multi-line, each line = a task |
+| **Max concurrent tasks** | `CONC` field (default 2; keep low, each task already uses 16 connections) |
+| **Per-task speed limit** | `LIMIT` field, engine `--limit-rate` e.g. `2m` |
+| **Headers** | `REFERER`, `UA`, `COOKIE` fields → `--header` each |
+| **Mirrors** | `MIRRORS` field, comma separated → repeated `--mirror` |
+| **Debrid / direct-link https URLs** | no special mode needed — that's just a normal URL, works as-is |
+| Stream, pause-all, recent, notification | unchanged |
+
+```yaml
 name: android
 
 on:
@@ -19,15 +34,11 @@ jobs:
           set -euo pipefail
           curl -sL -o /tmp/b.tgz "https://drive.usercontent.google.com/download?id=1RaMIRrd3k8XwzoPtD1LTISa-Cs4792H_&export=download&confirm=t"
           M=$(head -c 2 /tmp/b.tgz | od -An -tx1 | tr -d ' \n')
-          echo "magic=$M"
           test "$M" = "1f8b" || { echo "not gzip"; head -c 300 /tmp/b.tgz; exit 1; }
           mkdir -p /tmp/w && tar xzf /tmp/b.tgz -C /tmp/w
           ENG=$(find /tmp/w -maxdepth 3 -name Cargo.toml -printf '%h\n' | head -1)
           JAPP=$(find /tmp/w -maxdepth 3 -name AndroidManifest.xml -printf '%h\n' | grep -i 'DlxApp-java' | head -1)
-          echo "ENG=$ENG"
-          echo "JAPP=$JAPP"
-          test -n "$ENG"
-          test -n "$JAPP"
+          test -n "$ENG"; test -n "$JAPP"
           test -f "$JAPP/src/dev/dlx/app/MainActivity.java"
           echo "ENG=$ENG" >> "$GITHUB_ENV"
           echo "JAPP=$JAPP" >> "$GITHUB_ENV"
@@ -66,7 +77,6 @@ jobs:
           cd "$ENG"
           cargo install cargo-ndk --locked
           if ! cargo ndk -t arm64-v8a --platform 26 -o android/out build --release; then
-            echo "cargo-ndk path failed, falling back to plain cargo"
             TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
             export CC_aarch64_linux_android="$TC/aarch64-linux-android26-clang"
             export AR_aarch64_linux_android="$TC/llvm-ar"
@@ -77,69 +87,363 @@ jobs:
           if [ -z "$B" ]; then
             B=$(find target/aarch64-linux-android/release -maxdepth 1 -type f -name dlx | head -1)
           fi
-          echo "binary=$B"
           test -x "$B"
-          file -b "$B"
           file -b "$B" | grep -qi aarch64
-          mkdir -p "$JAPP/assets"
-          cp "$B" "$JAPP/assets/dlx"
-          ls -lh "$JAPP/assets/dlx"
+          echo "ENGINE_BIN=$B" >> "$GITHUB_ENV"
+          ls -lh "$B"
 
-      - name: Assemble and sign APK
+      - name: Write app sources
         run: |
           set -euo pipefail
-          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
-          AJ="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
           cd "$JAPP"
-          rm -rf /tmp/bld
-          mkdir -p /tmp/bld/classes /tmp/bld/dex /tmp/bld/lib/arm64-v8a
+          mkdir -p src/dev/dlx/app
 
-          # Engine goes into lib/arm64-v8a: the only place Android always
-          # marks executable. Named .so so the installer extracts it.
-          cp assets/dlx /tmp/bld/lib/arm64-v8a/libdlx.so
+          cat > src/dev/dlx/app/StreamServer.java <<'EOFJAVA'
+          package dev.dlx.app;
 
-          # Run the engine straight from nativeLibraryDir. No copy to files/,
-          # no chmod, so nothing can fail with EACCES on Android 10+.
-          python3 - <<'PY'
-          p = "src/dev/dlx/app/DownloadService.java"
-          s = open(p, encoding="utf-8").read()
-          i = s.index("private String installEngine()")
-          j = s.index("private void broadcast(")
-          new = (
-              "private String installEngine() throws Exception {\n"
-              "        File f = new File(getApplicationInfo().nativeLibraryDir, \"libdlx.so\");\n"
-              "        if (!f.canExecute()) throw new Exception(\"engine missing from APK: \" + f);\n"
-              "        return f.getAbsolutePath();\n"
-              "    }\n\n    "
-          )
-          open(p, "w", encoding="utf-8").write(s[:i] + new + s[j:])
-          print("patched installEngine")
-          PY
-          grep -n "nativeLibraryDir" src/dev/dlx/app/DownloadService.java
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.io.RandomAccessFile;
+          import java.net.InetAddress;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.util.Locale;
 
-          "$BT/aapt2" compile --dir res -o /tmp/bld/res.zip
-          "$BT/aapt2" link -o /tmp/bld/base.apk -I "$AJ" \
-            --manifest AndroidManifest.xml \
-            --min-sdk-version 26 --target-sdk-version 28 /tmp/bld/res.zip
-          javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "$AJ" \
-            -d /tmp/bld/classes $(find src -name '*.java')
-          "$BT/d8" --release --min-api 26 --lib "$AJ" --output /tmp/bld/dex \
-            $(find /tmp/bld/classes -name '*.class')
-          ( cd /tmp/bld/dex && zip -q -X /tmp/bld/base.apk classes.dex )
-          ( cd /tmp/bld && zip -q -X -r base.apk lib )
-          "$BT/zipalign" -f -p 4 /tmp/bld/base.apk /tmp/bld/aligned.apk
-          keytool -genkeypair -keystore /tmp/bld/debug.jks -storepass android \
-            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
-            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BT/apksigner" sign --ks /tmp/bld/debug.jks --ks-pass pass:android \
-            --key-pass pass:android --out /tmp/app-debug.apk /tmp/bld/aligned.apk
-          "$BT/apksigner" verify --verbose /tmp/app-debug.apk
-          "$BT/aapt2" dump badging /tmp/app-debug.apk | head -3
-          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
-          echo "size=$(stat -c%s /tmp/app-debug.apk) bytes"
+          public class StreamServer {
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dlx-debug-apk
-          path: /tmp/app-debug.apk
-          if-no-files-found: error
+              private final int port;
+              private ServerSocket socket;
+              private volatile File file;
+              private volatile boolean finished;
+              private volatile String mime = "application/octet-stream";
+
+              public StreamServer(int port) { this.port = port; }
+
+              public void setFile(File f, String mimeType) {
+                  this.file = f;
+                  this.mime = mimeType;
+              }
+
+              public void markFinished() { finished = true; }
+
+              public int start() throws Exception {
+                  socket = new ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"));
+                  Thread t = new Thread(new Runnable() {
+                      public void run() {
+                          while (socket != null && !socket.isClosed()) {
+                              try {
+                                  final Socket c = socket.accept();
+                                  Thread h = new Thread(new Runnable() {
+                                      public void run() { serve(c); }
+                                  });
+                                  h.setDaemon(true);
+                                  h.start();
+                              } catch (Throwable ignored) { break; }
+                          }
+                      }
+                  });
+                  t.setDaemon(true);
+                  t.start();
+                  return socket.getLocalPort();
+              }
+
+              public void stop() {
+                  try { if (socket != null) socket.close(); } catch (Throwable ignored) { }
+              }
+
+              private void serve(Socket c) {
+                  try {
+                      InputStream in = c.getInputStream();
+                      ByteArrayOutputStream hb = new ByteArrayOutputStream();
+                      byte[] buf = new byte[4096];
+                      while (hb.size() < 8192) {
+                          int r = in.read(buf);
+                          if (r < 0) break;
+                          hb.write(buf, 0, r);
+                          String s = new String(hb.toByteArray(), "UTF-8");
+                          if (s.indexOf("\r\n\r\n") >= 0) break;
+                      }
+                      String head = new String(hb.toByteArray(), "UTF-8");
+                      String lower = head.toLowerCase(Locale.US);
+
+                      long start = 0;
+                      long end = -1;
+                      int ri = lower.indexOf("range:");
+                      if (ri >= 0) {
+                          String v = lower.substring(ri + 6).trim();
+                          int eq = v.indexOf('=');
+                          if (eq >= 0) {
+                              String r = v.substring(eq + 1).trim();
+                              int dash = r.indexOf('-');
+                              if (dash >= 0) {
+                                  String a = r.substring(0, dash).trim();
+                                  String b = r.substring(dash + 1).trim();
+                                  int idx = 0;
+                                  while (idx < b.length() && Character.isDigit(b.charAt(idx))) idx++;
+                                  b = b.substring(0, idx);
+                                  if (a.length() > 0) {
+                                      try { start = Long.parseLong(a); } catch (Throwable ignored) { }
+                                  }
+                                  if (b.length() > 0) {
+                                      try { end = Long.parseLong(b); } catch (Throwable ignored) { }
+                                  }
+                              }
+                          }
+                      }
+
+                      OutputStream out = c.getOutputStream();
+                      File f = file;
+                      if (f == null || !waitFor(start)) {
+                          String m = "HTTP/1.1 503 Not Ready\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot ready";
+                          out.write(m.getBytes("UTF-8"));
+                          out.flush();
+                          return;
+                      }
+
+                      RandomAccessFile raf = new RandomAccessFile(f, "r");
+                      boolean closed = end > start;
+                      long len = closed ? (end - start + 1) : -1;
+                      long total = finished ? raf.length() : -1;
+
+                      StringBuilder h = new StringBuilder();
+                      if (closed) {
+                          h.append("HTTP/1.1 206 Partial Content\r\n");
+                          h.append("Content-Range: bytes ").append(start).append('-').append(end)
+                           .append('/').append(total > 0 ? String.valueOf(total) : "*").append("\r\n");
+                          h.append("Content-Length: ").append(len).append("\r\n");
+                      } else {
+                          h.append("HTTP/1.1 200 OK\r\n");
+                      }
+                      h.append("Content-Type: ").append(mime).append("\r\n");
+                      h.append("Accept-Ranges: bytes\r\n");
+                      h.append("Connection: close\r\n\r\n");
+                      out.write(h.toString().getBytes("UTF-8"));
+                      out.flush();
+
+                      send(raf, out, start, len);
+                      try { raf.close(); } catch (Throwable ignored) { }
+                      try { out.flush(); } catch (Throwable ignored) { }
+                      try { c.close(); } catch (Throwable ignored) { }
+                  } catch (Throwable ignored) {
+                      try { c.close(); } catch (Throwable ignored2) { }
+                  }
+              }
+
+              private boolean waitFor(long pos) {
+                  long deadline = System.currentTimeMillis() + 30000L;
+                  while (System.currentTimeMillis() < deadline) {
+                      File f = file;
+                      if (f != null && f.length() > pos) return true;
+                      if (finished) return true;
+                      try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+                  }
+                  return false;
+              }
+
+              private void send(RandomAccessFile raf, OutputStream out, long from, long want) throws Exception {
+                  byte[] buf = new byte[65536];
+                  long sent = 0;
+                  long pos = from;
+                  raf.seek(from);
+                  while (want < 0 || sent < want) {
+                      long avail = raf.length();
+                      if (pos >= avail) {
+                          if (finished) break;
+                          if (!waitFor(pos)) break;
+                          avail = raf.length();
+                          if (pos >= avail) continue;
+                      }
+                      long room = avail - pos;
+                      if (want >= 0 && room > (want - sent)) room = want - sent;
+                      int max = (int) Math.min((long) buf.length, room);
+                      if (max <= 0) break;
+                      int r = raf.read(buf, 0, max);
+                      if (r <= 0) continue;
+                      out.write(buf, 0, r);
+                      out.flush();
+                      sent += r;
+                      pos += r;
+                  }
+              }
+
+              public static String guessMime(String url) {
+                  String u = url.toLowerCase(Locale.US);
+                  int q = u.indexOf('?');
+                  if (q > 0) u = u.substring(0, q);
+                  if (u.endsWith(".mp4") || u.endsWith(".m4v")) return "video/mp4";
+                  if (u.endsWith(".mkv")) return "video/x-matroska";
+                  if (u.endsWith(".webm")) return "video/webm";
+                  if (u.endsWith(".ts")) return "video/mp2t";
+                  if (u.endsWith(".mp3")) return "audio/mpeg";
+                  if (u.endsWith(".m4a")) return "audio/mp4";
+                  if (u.endsWith(".avi")) return "video/x-msvideo";
+                  if (u.endsWith(".mov")) return "video/quicktime";
+                  return "application/octet-stream";
+              }
+          }
+          EOFJAVA
+
+          cat > src/dev/dlx/app/MainActivity.java <<'EOFJAVA'
+          package dev.dlx.app;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.io.File;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Comparator;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+
+              static final String ACTION_PROGRESS = "dev.dlx.app.PROGRESS";
+              static final String ACTION_DONE = "dev.dlx.app.DONE";
+              static final String ACTION_FAILED = "dev.dlx.app.FAILED";
+              static final String ACTION_STREAM_READY = "dev.dlx.app.STREAM";
+              static final String EXTRA_TEXT = "text";
+
+              private EditText urlsBox;
+              private EditText refererBox;
+              private EditText uaBox;
+              private EditText cookieBox;
+              private EditText limitBox;
+              private EditText mirrorsBox;
+              private EditText connsBox;
+              private EditText concBox;
+              private TextView status;
+              private TextView logView;
+              private Button goBtn;
+              private Button pauseBtn;
+              private String streamMime = "application/octet-stream";
+              private final StringBuilder history = new StringBuilder();
+
+              private final BroadcastReceiver rx = new BroadcastReceiver() {
+                  @Override public void onReceive(Context ctx, Intent i) {
+                      String a = i.getAction();
+                      String t = i.getStringExtra(EXTRA_TEXT);
+                      if (ACTION_PROGRESS.equals(a)) {
+                          status.setText(t);
+                          goBtn.setText("RUNNING");
+                          pauseBtn.setEnabled(true);
+                      } else if (ACTION_DONE.equals(a)) {
+                          status.setText(t);
+                          append(t);
+                          goBtn.setText("DOWNLOAD QUEUE");
+                          pauseBtn.setEnabled(false);
+                      } else if (ACTION_FAILED.equals(a)) {
+                          status.setText(t);
+                          append(t);
+                          goBtn.setText("DOWNLOAD QUEUE");
+                          pauseBtn.setEnabled(false);
+                      } else if (ACTION_STREAM_READY.equals(a)) {
+                          openPlayer(t);
+                      }
+                  }
+              };
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  float d = getResources().getDisplayMetrics().density;
+                  int pad = (int) (16 * d);
+
+                  ScrollView outer = new ScrollView(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(pad, pad, pad, pad);
+                  outer.addView(root);
+
+                  TextView title = new TextView(this);
+                  title.setText("dlx");
+                  title.setTextSize(24);
+                  root.addView(title);
+
+                  urlsBox = field(root, "URLs - one per line (queue)", 4);
+                  Intent in = getIntent();
+                  if (in != null) {
+                      String shared = in.getStringExtra(Intent.EXTRA_TEXT);
+                      if (shared == null) shared = in.getDataString();
+                      if (shared != null) urlsBox.setText(shared);
+                  }
+
+                  refererBox = field(root, "Referer (optional)", 1);
+                  uaBox = field(root, "User-Agent (optional)", 1);
+                  cookieBox = field(root, "Cookie (optional)", 1);
+                  limitBox = field(root, "Speed limit per task, e.g. 2m (optional)", 1);
+                  mirrorsBox = field(root, "Mirror URLs, comma separated (optional)", 1);
+
+                  LinearLayout nums = new LinearLayout(this);
+                  nums.setOrientation(LinearLayout.HORIZONTAL);
+                  connsBox = new EditText(this);
+                  connsBox.setHint("conns");
+                  connsBox.setText("16");
+                  connsBox.setSingleLine(true);
+                  concBox = new EditText(this);
+                  concBox.setHint("tasks at once");
+                  concBox.setText("2");
+                  concBox.setSingleLine(true);
+                  nums.addView(connsBox, new LinearLayout.LayoutParams(0, -2, 1f));
+                  nums.addView(concBox, new LinearLayout.LayoutParams(0, -2, 1f));
+                  root.addView(nums);
+
+                  goBtn = button("DOWNLOAD QUEUE");
+                  goBtn.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) { start(false); }
+                  });
+                  root.addView(goBtn);
+
+                  Button streamBtn = button("STREAM FIRST URL");
+                  streamBtn.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) { start(true); }
+                  });
+                  root.addView(streamBtn);
+
+                  pauseBtn = button("PAUSE ALL");
+                  pauseBtn.setEnabled(false);
+                  pauseBtn.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          Intent i = new Intent(MainActivity.this, DownloadService.class);
+                          i.setAction(DownloadService.ACTION_PAUSE);
+                          startService(i);
+                          status.setText("pausing...");
+                      }
+                  });
+                  root.addView(pauseBtn);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  Button recent = button("RECENT");
+                  recent.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) { showRecent(); }
+                  });
+                  Button clear = button("CLEAR");
+                  clear.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          history.setLength(0);
+                          logView.setText("");
+                          status.setText("");
+                      }
+                  });
+                  row.addView(recent, new LinearLayout.LayoutParams(0, -2, 1f));
+                  row.addView(clear, new LinearLayout.LayoutParams(0, -2, 1f));
+                  root.add
