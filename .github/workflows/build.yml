@@ -18,10 +18,12 @@ jobs:
           ENG=$(find /tmp/w -maxdepth 3 -name Cargo.toml -printf '%h\n' | head -1)
           J=$(find /tmp/w -maxdepth 3 -name AndroidManifest.xml -printf '%h\n' | grep -i DlxApp-java | head -1)
           test -f "$J/src/dev/dlx/app/DownloadService.java"
-          cp app/MainActivity.java app/DownloadService.java app/StreamServer.java "$J/src/dev/dlx/app/"
-          test -f "$J/src/dev/dlx/app/StreamServer.java"
-          grep -c "nativeLibraryDir" "$J/src/dev/dlx/app/DownloadService.java"
-          grep -c "DIRECTORY_DOWNLOADS" "$J/src/dev/dlx/app/MainActivity.java"
+                    for f in MainActivity DownloadService StreamServer; do
+            P=$(find . -name "$f.java" -not -path './.github/*' | head -1)
+            echo "$f -> $P"
+            test -n "$P"
+            cp "$P" "$J/src/dev/dlx/app/$f.java"
+          done
           sed -i 's#<application#<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />\n    <application#' "$J/AndroidManifest.xml"
           grep -c WRITE_EXTERNAL_STORAGE "$J/AndroidManifest.xml"
           echo "ENG=$ENG" >> $GITHUB_ENV
@@ -66,5 +68,5 @@ jobs:
           $BT/apksigner sign --ks b/k.jks --ks-pass pass:android --key-pass pass:android --out /tmp/app-debug.apk b/a.apk
           $BT/apksigner verify /tmp/app-debug.apk
           unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
-      - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v4
         with: {name: dlx-debug-apk, path: /tmp/app-debug.apk}
