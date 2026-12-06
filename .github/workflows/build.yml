@@ -1,18 +1,3 @@
-Added to the list, and the UI now exposes the engine flags. One file, paste over `build.yml`.
-
-**New in the app**
-
-| Feature | Where |
-|---|---|
-| **Queue** — multiple URLs, one per line | URL box is multi-line, each line = a task |
-| **Max concurrent tasks** | `CONC` field (default 2; keep low, each task already uses 16 connections) |
-| **Per-task speed limit** | `LIMIT` field, engine `--limit-rate` e.g. `2m` |
-| **Headers** | `REFERER`, `UA`, `COOKIE` fields → `--header` each |
-| **Mirrors** | `MIRRORS` field, comma separated → repeated `--mirror` |
-| **Debrid / direct-link https URLs** | no special mode needed — that's just a normal URL, works as-is |
-| Stream, pause-all, recent, notification | unchanged |
-
-```yaml
 name: android
 
 on:
