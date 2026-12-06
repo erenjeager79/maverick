@@ -1,179 +1,291 @@
 package dev.dlx.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.method.ScrollingMovementMethod;
+import android.os.Environment;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.Locale;
 
-/**
- * One screen: URL field, Download, Cancel, Recent, Clear.
- *
- * Deliberately plain android.* APIs only - no AndroidX, no Kotlin, no
- * data-binding. The APK is assembled by hand (aapt2 + d8 + apksigner) because
- * this build environment has no Gradle, and every extra dependency is another
- * way for that assembly to fail on a machine nobody can debug interactively.
- */
 public class MainActivity extends Activity {
 
     static final String ACTION_PROGRESS = "dev.dlx.app.PROGRESS";
     static final String ACTION_DONE = "dev.dlx.app.DONE";
     static final String ACTION_FAILED = "dev.dlx.app.FAILED";
+    static final String ACTION_STREAM_READY = "dev.dlx.app.STREAM";
     static final String EXTRA_TEXT = "text";
 
-    private EditText urlField;
-    private TextView status;
-    private TextView log;
+    private EditText urlsBox, refererBox, uaBox, cookieBox, limitBox, mirrorsBox, connsBox, concBox;
+    private TextView status, logView;
+    private Button goBtn, pauseBtn;
+    private String streamMime = "application/octet-stream";
     private final StringBuilder history = new StringBuilder();
 
     private final BroadcastReceiver rx = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent i) {
-            String action = i.getAction();
-            String text = i.getStringExtra(EXTRA_TEXT);
-            if (ACTION_PROGRESS.equals(action)) {
-                status.setText(text);
-            } else if (ACTION_DONE.equals(action)) {
-                status.setText("saved");
-                append("saved: " + text);
-            } else if (ACTION_FAILED.equals(action)) {
-                status.setText("failed: " + text);
-                append("error: " + text);
+            String a = i.getAction();
+            String t = i.getStringExtra(EXTRA_TEXT);
+            if (ACTION_PROGRESS.equals(a)) {
+                status.setText(t);
+                goBtn.setText("RUNNING");
+                pauseBtn.setEnabled(true);
+            } else if (ACTION_DONE.equals(a)) {
+                status.setText(t);
+                append(t);
+                goBtn.setText("DOWNLOAD QUEUE");
+                pauseBtn.setEnabled(false);
+            } else if (ACTION_FAILED.equals(a)) {
+                status.setText(t);
+                append(t);
+                goBtn.setText("DOWNLOAD QUEUE");
+                pauseBtn.setEnabled(false);
+            } else if (ACTION_STREAM_READY.equals(a)) {
+                openPlayer(t);
             }
         }
     };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (16 * d);
 
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-
+        ScrollView outer = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
+        outer.addView(root);
 
         TextView title = new TextView(this);
         title.setText("dlx");
-        title.setTextSize(22);
+        title.setTextSize(24);
         root.addView(title);
 
-        urlField = new EditText(this);
-        urlField.setHint("paste a direct file URL (https://...)");
-        urlField.setSingleLine(false);
-        urlField.setMinLines(2);
-        String shared = null;
-        if (getIntent() != null) {
-            shared = getIntent().getStringExtra(Intent.EXTRA_TEXT);
-            if (shared == null && Intent.ACTION_SEND.equals(getIntent().getAction())) {
-                shared = getIntent().getStringExtra(Intent.EXTRA_TEXT);
-            }
+        urlsBox = field(root, "URLs - one per line (queue)", 4);
+        Intent in = getIntent();
+        if (in != null) {
+            String shared = in.getStringExtra(Intent.EXTRA_TEXT);
+            if (shared == null) shared = in.getDataString();
+            if (shared != null) urlsBox.setText(shared);
         }
-        if (shared != null) urlField.setText(shared);
-        root.addView(urlField);
 
-        Button dl = new Button(this);
-        dl.setText("Download");
-        root.addView(dl);
+        refererBox = field(root, "Referer (optional)", 1);
+        uaBox = field(root, "User-Agent (optional)", 1);
+        cookieBox = field(root, "Cookie (optional)", 1);
+        limitBox = field(root, "Speed limit per task, e.g. 2m (optional)", 1);
+        mirrorsBox = field(root, "Mirror URLs, comma separated (optional)", 1);
 
-        Button cancel = new Button(this);
-        cancel.setText("Cancel");
-        root.addView(cancel);
+        LinearLayout nums = new LinearLayout(this);
+        nums.setOrientation(LinearLayout.HORIZONTAL);
+        connsBox = small(nums, "conns", "16");
+        concBox = small(nums, "tasks at once", "2");
+        root.addView(nums);
+
+        goBtn = button("DOWNLOAD QUEUE");
+        goBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { start(false); }
+        });
+        root.addView(goBtn);
+
+        Button streamBtn = button("STREAM FIRST URL");
+        streamBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { start(true); }
+        });
+        root.addView(streamBtn);
+
+        pauseBtn = button("PAUSE ALL");
+        pauseBtn.setEnabled(false);
+        pauseBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Intent i = new Intent(MainActivity.this, DownloadService.class);
+                i.setAction(DownloadService.ACTION_PAUSE);
+                startService(i);
+                status.setText("pausing...");
+            }
+        });
+        root.addView(pauseBtn);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button recent = new Button(this);
-        recent.setText("Recent");
-        Button clear = new Button(this);
-        clear.setText("Clear");
-        row.addView(recent, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(clear, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button recent = button("RECENT");
+        recent.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showRecent(); }
+        });
+        Button clear = button("CLEAR");
+        clear.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                history.setLength(0);
+                logView.setText("");
+                status.setText("");
+            }
+        });
+        row.addView(recent, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(clear, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(row);
 
         status = new TextView(this);
-        status.setText("idle");
-        status.setTextSize(14);
+        status.setTextSize(15);
         root.addView(status);
 
-        log = new TextView(this);
-        log.setTextSize(11);
-        log.setMovementMethod(new ScrollingMovementMethod());
-        log.setTextIsSelectable(true);
-        root.addView(log, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        logView = new TextView(this);
+        logView.setTextSize(13);
+        root.addView(logView);
 
-        setContentView(root);
+        setContentView(outer);
+        askStorage();
+    }
 
-        dl.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                String u = urlField.getText().toString().trim();
-                if (u.isEmpty()) { status.setText("paste a URL first"); return; }
-                if (!u.startsWith("http://") && !u.startsWith("https://")) {
-                    status.setText("only http(s) URLs");
-                    return;
-                }
-                status.setText("starting...");
-                DownloadService.start(MainActivity.this, u);
+    private EditText field(LinearLayout p, String hint, int lines) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setSingleLine(lines == 1);
+        if (lines > 1) e.setMinLines(lines);
+        p.addView(e);
+        return e;
+    }
+
+    private EditText small(LinearLayout p, String hint, String def) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(def);
+        e.setSingleLine(true);
+        p.addView(e, new LinearLayout.LayoutParams(0, -2, 1f));
+        return e;
+    }
+
+    private Button button(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        return b;
+    }
+
+    private void askStorage() {
+        if (Build.VERSION.SDK_INT >= 23) {
+            if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
             }
-        });
-
-        cancel.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                DownloadService.cancel(MainActivity.this);
-                status.setText("cancelled - downloading again resumes");
-            }
-        });
-
-        recent.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showHistory(); }
-        });
-
-        clear.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                File f = new File(getFilesDir(), "history.jsonl");
-                boolean ok = !f.exists() || f.delete();
-                history.setLength(0);
-                log.setText(ok ? "history cleared" : "could not clear history");
-            }
-        });
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         }
     }
 
-    private void showHistory() {
-        history.setLength(0);
-        File f = new File(getFilesDir(), "history.jsonl");
-        if (!f.exists()) { log.setText("no downloads yet"); return; }
-        try {
-            BufferedReader r = new BufferedReader(new FileReader(f));
-            String line;
-            int n = 0;
-            while ((line = r.readLine()) != null) {
-                if (line.trim().isEmpty()) continue;
-                // The engine writes one JSON object per line. Show it verbatim
-                // rather than parsing: no dependency, and no chance of a parse
-                // bug hiding a real record.
-                append(line);
-                n++;
-            }
-            r.close();
-            if (n == 0) log.setText("no downloads yet");
-        } catch (Exception e) {
-            log.setText("cannot read history: " + e);
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (r.length > 0 && r[0] != PackageManager.PERMISSION_GRANTED) {
+            status.setText("storage permission denied - downloads will fail");
         }
+    }
+
+    private String[] parseUrls() {
+        String[] parts = urlsBox.getText().toString().split("\\s+");
+        ArrayList<String> out = new ArrayList<String>();
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.startsWith("http")) out.add(p);
+        }
+        return out.toArray(new String[out.size()]);
+    }
+
+    private void start(boolean stream) {
+        String[] urls = parseUrls();
+        if (urls.length == 0) { status.setText("paste at least one http URL"); return; }
+        int conns = intOf(connsBox, 16);
+        int conc = intOf(concBox, 2);
+        if (stream) { urls = new String[]{ urls[0] }; conc = 1; }
+        streamMime = StreamServer.guessMime(urls[0]);
+
+        Intent i = new Intent(this, DownloadService.class);
+        i.setAction(stream ? DownloadService.ACTION_STREAM : DownloadService.ACTION_START);
+        i.putExtra(DownloadService.EXTRA_URLS, urls);
+        i.putExtra(DownloadService.EXTRA_CONNS, conns);
+        i.putExtra(DownloadService.EXTRA_CONC, conc);
+        i.putExtra(DownloadService.EXTRA_LIMIT, limitBox.getText().toString().trim());
+        i.putExtra(DownloadService.EXTRA_REFERER, refererBox.getText().toString().trim());
+        i.putExtra(DownloadService.EXTRA_UA, uaBox.getText().toString().trim());
+        i.putExtra(DownloadService.EXTRA_COOKIE, cookieBox.getText().toString().trim());
+        i.putExtra(DownloadService.EXTRA_MIRRORS, mirrorsBox.getText().toString().trim());
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+
+        goBtn.setText("RUNNING");
+        pauseBtn.setEnabled(true);
+        status.setText("queued " + urls.length + " - starting...");
+    }
+
+    private int intOf(EditText e, int fb) {
+        try {
+            int v = Integer.parseInt(e.getText().toString().trim());
+            if (v < 1) return fb;
+            return Math.min(v, 32);
+        } catch (Throwable t) { return fb; }
+    }
+
+    private void openPlayer(String url) {
+        try {
+            Intent v = new Intent(Intent.ACTION_VIEW);
+            v.setDataAndType(Uri.parse(url), streamMime);
+            v.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(v);
+            append("streaming: " + url);
+            status.setText("playing - VLC recommended");
+        } catch (Throwable t) {
+            status.setText("no player found - install VLC");
+            append("open manually: " + url);
+        }
+    }
+
+    private void showRecent() {
+        File dir = downloadDir();
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) {
+            append("nothing yet in " + dir.getAbsolutePath());
+            return;
+        }
+        Arrays.sort(files, new Comparator<File>() {
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
+        SimpleDateFormat f = new SimpleDateFormat("dd MMM HH:mm", Locale.US);
+        history.setLength(0);
+        for (int i = 0; i < files.length && i < 40; i++) {
+            File x = files[i];
+            if (!x.isFile()) continue;
+            history.append(f.format(new Date(x.lastModified())))
+                   .append("  ").append(x.getName())
+                   .append("  ")
+                   .append(String.format(Locale.US, "%.1f MB", x.length() / 1048576.0))
+                   .append("\n");
+        }
+        logView.setText(history.toString());
+    }
+
+    static File downloadDir() {
+        File base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File dir = new File(base, "dlx");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private void append(String s) {
+        history.append(s).append("\n");
+        logView.setText(history.toString());
     }
 
     @Override protected void onResume() {
@@ -182,22 +294,13 @@ public class MainActivity extends Activity {
         f.addAction(ACTION_PROGRESS);
         f.addAction(ACTION_DONE);
         f.addAction(ACTION_FAILED);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(rx, f, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-                    if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, 4); else registerReceiver(rx, f);
-        }
-        String s = DownloadService.lastStatus;
-        if (s != null) status.setText(s);
+        f.addAction(ACTION_STREAM_READY);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(rx, f);
     }
 
     @Override protected void onPause() {
         super.onPause();
-        try { unregisterReceiver(rx); } catch (Exception ignored) { }
-    }
-
-    private void append(String s) {
-        history.append(s).append('\n');
-        log.setText(history.toString());
+        try { unregisterReceiver(rx); } catch (Throwable ignored) { }
     }
 }
