@@ -1,0 +1,95 @@
+name: android
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Fetch project bundle
+        run: |
+          set -euo pipefail
+          curl -sL -o /tmp/b.tgz "https://drive.google.com/uc?export=download&id=1RaMIRrd3k8XwzoPtD1LTISa-Cs4792H_"
+          head -c 2 /tmp/b.tgz | od -An -tx1 | tr -d ' \n' > /tmp/magic
+          echo "magic: $(cat /tmp/magic)"
+          test "$(cat /tmp/magic)" = "1f8b" || { echo "::error::download was not gzip"; head -c 300 /tmp/b.tgz; exit 1; }
+          mkdir -p /tmp/w && tar xzf /tmp/b.tgz -C /tmp/w
+          ls /tmp/w
+
+      - name: Locate engine and apps
+        id: find
+        run: |
+          set -euo pipefail
+          ENG=$(find /tmp/w -maxdepth 2 -name Cargo.toml -printf '%h\n' | head -1)
+          APP=$(find /tmp/w -maxdepth 2 -name settings.gradle.kts -printf '%h\n' | head -1)
+          echo "engine=$ENG"; echo "app=$APP"
+          echo "engine=$ENG" >> "$GITHUB_OUTPUT"
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK 27
+        run: |
+          yes | sdkmanager --install "ndk;27.0.12077973" >/dev/null
+          test -d "$ANDROID_SDK_ROOT/ndk/27.0.12077973"
+          echo "NDK=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build engine for Android
+        working-directory: ${{ steps.find.outputs.engine }}
+        env:
+          ANDROID_NDK_HOME: ${{ env.NDK }}
+        run: |
+          set -euo pipefail
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -p 26 -o android/out/arm64-v8a build --release --bin dlx
+          B=android/out/arm64-v8a/dlx
+          test -x "$B" || { echo "::error::no engine binary"; ls -la android/out/arm64-v8a || true; exit 1; }
+          file -b "$B"
+          ls -lh "$B"
+
+      - name: Stage engine into app
+        run: |
+          set -euo pipefail
+          DEST="${{ steps.find.outputs.app }}/app/src/main/assets/arm64-v8a"
+          mkdir -p "$DEST"
+          cp "${{ steps.find.outputs.engine }}/android/out/arm64-v8a/dlx" "$DEST/dlx"
+          chmod 755 "$DEST/dlx"
+          ls -lh "$DEST/dlx"
+
+      - name: Gradle build
+        working-directory: ${{ steps.find.outputs.app }}
+        run: |
+          set -euo pipefail
+          if [ ! -x ./gradlew ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          APK="${{ steps.find.outputs.app }}/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || { echo "::error::no APK"; find /tmp/w -name '*.apk' -exec ls -l {} \; ; exit 1; }
+          mkdir -p /tmp/out && cp "$APK" /tmp/out/
+          echo "OK $(stat -c%s "$APK") bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dlx-debug-apk
+          path: /tmp/out/app-debug.apk
+          if-no-files-found: error
