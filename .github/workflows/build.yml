@@ -16,21 +16,19 @@ jobs:
           curl -sL -o /tmp/b.tgz "https://drive.usercontent.google.com/download?id=1RaMIRrd3k8XwzoPtD1LTISa-Cs4792H_&export=download&confirm=t"
           mkdir -p /tmp/w && tar xzf /tmp/b.tgz -C /tmp/w
           ENG=$(find /tmp/w -maxdepth 3 -name Cargo.toml -printf '%h\n' | head -1)
-          J=$(find /tmp/w -maxdepth 3 -name AndroidManifest.xml -printf '%h\n' | grep -i DlxApp-java | head -1)
-          test -f "$J/src/dev/dlx/app/DownloadService.java"
-          rm -rf "$J/src/dev/dlx/app"
-          mkdir -p "$J/src/dev/dlx/app"
-          for f in MainActivity DownloadService StreamServer; do
-            P=$(find . -name "$f.java" -not -path './.github/*' | head -1)
-            echo "$f -> $P"
-            test -n "$P"
-            cp "$P" "$J/src/dev/dlx/app/$f.java"
-            wc -l "$J/src/dev/dlx/app/$f.java"
-                      sed -i 's#new File(getFilesDir(), "dlx")#new File(getApplicationInfo().nativeLibraryDir, "libdlx.so")#' "$J/src/dev/dlx/app/DownloadService.java"
+          J=/tmp/w/DlxApp-java
+          test -d "$J/src/dev/dlx/app"
+          test -f app/MainActivity.java
+          test -f app/app/DownloadService.java
+          test -f app/StreamServer.java
+          cp -f app/MainActivity.java "$J/src/dev/dlx/app/MainActivity.java"
+          cp -f app/app/DownloadService.java "$J/src/dev/dlx/app/DownloadService.java"
+          cp -f app/StreamServer.java "$J/src/dev/dlx/app/StreamServer.java"
+          wc -l "$J"/src/dev/dlx/app/*.java
+          sed -i 's#new File(getFilesDir(), "dlx")#new File(getApplicationInfo().nativeLibraryDir, "libdlx.so")#' "$J/src/dev/dlx/app/DownloadService.java"
           sed -i 's#new File(getFilesDir(), "downloads")#new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "dlx")#' "$J/src/dev/dlx/app/DownloadService.java"
-          grep -n "nativeLibraryDir\|DIRECTORY_DOWNLOADS" "$J/src/dev/dlx/app/DownloadService.java" || true
-          done
-          ls "$J/src/dev/dlx/app"
+          grep -n "nativeLibraryDir" "$J/src/dev/dlx/app/DownloadService.java" || true
+          grep -n "DIRECTORY_DOWNLOADS" "$J/src/dev/dlx/app/DownloadService.java" || true
           sed -i 's#<application#<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />\n    <application#' "$J/AndroidManifest.xml"
           grep -c WRITE_EXTERNAL_STORAGE "$J/AndroidManifest.xml" || true
           echo "ENG=$ENG" >> $GITHUB_ENV
@@ -53,14 +51,13 @@ jobs:
           cd $ENG
           cargo build --release --target aarch64-linux-android
           cp target/aarch64-linux-android/release/dlx /tmp/dlx-engine
-          chmod +x /tmp/dlx-engine
-          file /tmp/dlx-engine
       - name: apk
         run: |
           set -e
           BT=$ANDROID_SDK_ROOT/build-tools/34.0.0
           AJ=$ANDROID_SDK_ROOT/platforms/android-34/android.jar
           cd $JAPP
+          ls src/dev/dlx/app
           mkdir -p b/c b/d b/lib/arm64-v8a assets
           cp /tmp/dlx-engine b/lib/arm64-v8a/libdlx.so
           cp /tmp/dlx-engine assets/dlx
@@ -74,7 +71,6 @@ jobs:
           keytool -genkeypair -keystore b/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=A"
           $BT/apksigner sign --ks b/k.jks --ks-pass pass:android --key-pass pass:android --out /tmp/app-debug.apk b/a.apk
           $BT/apksigner verify /tmp/app-debug.apk
-          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
           unzip -p /tmp/app-debug.apk classes.dex | grep -a -c "DOWNLOAD QUEUE" || true
       - uses: actions/upload-artifact@v4
         with: {name: dlx-debug-apk, path: /tmp/app-debug.apk}
