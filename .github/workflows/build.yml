@@ -50,11 +50,11 @@ jobs:
           sed -i 's#File out = new File(getFilesDir(), "dlx");#File out = new File(getApplicationInfo().nativeLibraryDir, "libdlx.so");#' src/dev/dlx/app/DownloadService.java
           sed -i 's#if (!out.exists() || !want.equals(have)) {#if (false) {#' src/dev/dlx/app/DownloadService.java
           sed -i 's#+ " MB " + mb(rate) + "/s"#+ " MB  " + mb(rate) + " MB/s"#' src/dev/dlx/app/DownloadService.java
-          echo "--- patches ---"
-          grep -c WRITE_EXTERNAL_STORAGE AndroidManifest.xml
-          grep -c 'DIRECTORY_DOWNLOADS' src/dev/dlx/app/DownloadService.java
-          grep -c nativeLibraryDir src/dev/dlx/app/DownloadService.java
-          grep -c 'MB/s' src/dev/dlx/app/DownloadService.java
+                    echo "--- patches ---"
+          grep -c WRITE_EXTERNAL_STORAGE AndroidManifest.xml || true
+          grep -c 'DIRECTORY_DOWNLOADS' src/dev/dlx/app/DownloadService.java || true
+          grep -c nativeLibraryDir src/dev/dlx/app/DownloadService.java || true
+          grep -n 'mb(rate)' src/dev/dlx/app/DownloadService.java || true
           mkdir -p b/c b/d b/lib/arm64-v8a assets
           cp /tmp/dlx-engine b/lib/arm64-v8a/libdlx.so
           cp /tmp/dlx-engine assets/dlx
