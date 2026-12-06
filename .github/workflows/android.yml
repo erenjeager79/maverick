@@ -93,3 +93,7 @@ jobs:
           name: dlx-debug-apk
           path: /tmp/out/app-debug.apk
           if-no-files-found: error
+          on:
+  workflow_dispatch:
+  push:
+    branches: [main]
