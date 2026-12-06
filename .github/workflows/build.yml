@@ -5,6 +5,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '17'}
       - uses: dtolnay/rust-toolchain@stable
@@ -17,6 +18,12 @@ jobs:
           ENG=$(find /tmp/w -maxdepth 3 -name Cargo.toml -printf '%h\n' | head -1)
           J=$(find /tmp/w -maxdepth 3 -name AndroidManifest.xml -printf '%h\n' | grep -i DlxApp-java | head -1)
           test -f "$J/src/dev/dlx/app/DownloadService.java"
+          cp app/MainActivity.java app/DownloadService.java app/StreamServer.java "$J/src/dev/dlx/app/"
+          test -f "$J/src/dev/dlx/app/StreamServer.java"
+          grep -c "nativeLibraryDir" "$J/src/dev/dlx/app/DownloadService.java"
+          grep -c "DIRECTORY_DOWNLOADS" "$J/src/dev/dlx/app/MainActivity.java"
+          sed -i 's#<application#<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />\n    <application#' "$J/AndroidManifest.xml"
+          grep -c WRITE_EXTERNAL_STORAGE "$J/AndroidManifest.xml"
           echo "ENG=$ENG" >> $GITHUB_ENV
           echo "JAPP=$J" >> $GITHUB_ENV
           S=$HOME/sdk; mkdir -p $S/cmdline-tools
@@ -45,16 +52,6 @@ jobs:
           BT=$ANDROID_SDK_ROOT/build-tools/34.0.0
           AJ=$ANDROID_SDK_ROOT/platforms/android-34/android.jar
           cd $JAPP
-          sed -i 's#<application#<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />\n    <application#' AndroidManifest.xml
-          sed -i 's#File dir = new File(getFilesDir(), "downloads");#File dir = new File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "dlx");#' src/dev/dlx/app/DownloadService.java
-          sed -i 's#File out = new File(getFilesDir(), "dlx");#File out = new File(getApplicationInfo().nativeLibraryDir, "libdlx.so");#' src/dev/dlx/app/DownloadService.java
-          sed -i 's#if (!out.exists() || !want.equals(have)) {#if (false) {#' src/dev/dlx/app/DownloadService.java
-          sed -i 's#+ " MB " + mb(rate) + "/s"#+ " MB  " + mb(rate) + " MB/s"#' src/dev/dlx/app/DownloadService.java
-                    echo "--- patches ---"
-          grep -c WRITE_EXTERNAL_STORAGE AndroidManifest.xml || true
-          grep -c 'DIRECTORY_DOWNLOADS' src/dev/dlx/app/DownloadService.java || true
-          grep -c nativeLibraryDir src/dev/dlx/app/DownloadService.java || true
-          grep -n 'mb(rate)' src/dev/dlx/app/DownloadService.java || true
           mkdir -p b/c b/d b/lib/arm64-v8a assets
           cp /tmp/dlx-engine b/lib/arm64-v8a/libdlx.so
           cp /tmp/dlx-engine assets/dlx
@@ -68,6 +65,6 @@ jobs:
           keytool -genkeypair -keystore b/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=A"
           $BT/apksigner sign --ks b/k.jks --ks-pass pass:android --key-pass pass:android --out /tmp/app-debug.apk b/a.apk
           $BT/apksigner verify /tmp/app-debug.apk
-          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|assets/dlx|classes.dex'
+          unzip -l /tmp/app-debug.apk | grep -E 'libdlx|classes.dex'
       - uses: actions/upload-artifact@v4
         with: {name: dlx-debug-apk, path: /tmp/app-debug.apk}
