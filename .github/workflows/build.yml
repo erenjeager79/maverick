@@ -22,6 +22,8 @@ jobs:
           test -f app/app/DownloadService.java
           test -f app/StreamServer.java
           cp -f app/MainActivity.java "$J/src/dev/dlx/app/MainActivity.java"
+                    sed -i 's#^        registerReceiver(rx, f);#        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, Context.RECEIVER_NOT_EXPORTED); else registerReceiver(rx, f);#' "$J/src/dev/dlx/app/MainActivity.java"
+          grep -n "RECEIVER_NOT_EXPORTED" "$J/src/dev/dlx/app/MainActivity.java" || true
           cp -f app/app/DownloadService.java "$J/src/dev/dlx/app/DownloadService.java"
           cp -f app/StreamServer.java "$J/src/dev/dlx/app/StreamServer.java"
           wc -l "$J"/src/dev/dlx/app/*.java
