@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">dlx</string>
+    <string name="download_preparing">Preparing…</string>
+    <string name="download_progress">%.1f / %.1f MB · %.1f MB/s</string>
+</resources>

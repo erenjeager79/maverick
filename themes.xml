@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Base theme.
+
+  This is the one file a first Gradle build fails on if it is missing: the
+  manifest points at a style, not at a library theme directly, so a typo here is
+  an AAPT2 "resource not found" at link time rather than a runtime crash. Kept
+  Material3 so the app matches the Android 12+ look without shipping a design
+  system.
+-->
+<resources>
+    <style name="Theme.Dlx" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
