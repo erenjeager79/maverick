@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(rx, f, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(rx, f);
+                    if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, 4); else registerReceiver(rx, f);
         }
         String s = DownloadService.lastStatus;
         if (s != null) status.setText(s);
